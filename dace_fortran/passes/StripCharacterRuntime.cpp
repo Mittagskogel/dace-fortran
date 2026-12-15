@@ -62,6 +62,7 @@
 #include "flang/Optimizer/HLFIR/HLFIROps.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Config/llvm-config.h"
 #include "llvm/Support/Debug.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -185,6 +186,7 @@ mlir::Value makeReplacement(mlir::OpBuilder& builder, mlir::Location loc, mlir::
   return {};
 }
 
+#if LLVM_VERSION_MAJOR >= 22
 /// Value of ``pred`` when both operands compare equal, matching the _FortranACharacterCompare call path.
 bool cmpCharEqualResult(mlir::arith::CmpIPredicate pred) {
   using P = mlir::arith::CmpIPredicate;
@@ -208,8 +210,10 @@ bool comparePredicateResult(mlir::arith::CmpIPredicate pred, bool equal) {
   if (pred == P::ne) return !equal;
   return cmpCharEqualResult(pred);
 }
+#endif
 
 void stripCmpChar(mlir::ModuleOp module, LiteralSelection& selection) {
+#if LLVM_VERSION_MAJOR >= 22
   llvm::SmallVector<hlfir::CmpCharOp, 8> toErase;
   module.walk([&](hlfir::CmpCharOp cmp) {
     auto const [matched, isLiteral] = foldCharCompare(cmp.getLchr(), cmp.getRchr(), module, selection);
@@ -222,6 +226,11 @@ void stripCmpChar(mlir::ModuleOp module, LiteralSelection& selection) {
   });
   for (auto cmp : toErase) cmp->erase();
   LLVM_DEBUG(llvm::dbgs() << "StripCharacterRuntime: folded " << toErase.size() << " hlfir.cmpchar op(s)\n");
+#else
+  // LLVM 21 has no hlfir.cmpchar op, so there is nothing to fold.
+  (void)module;
+  (void)selection;
+#endif
 }
 
 struct StripCharacterRuntimePass
