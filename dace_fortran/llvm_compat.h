@@ -1,7 +1,7 @@
 // Copyright 2025-2026 ETH Zurich and the dace-fortran authors. All rights reserved.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ============================================================================
-// llvm_compat.h  --  LLVM-major-version shims for the bridge (LLVM 22 and 23).
+// llvm_compat.h  --  LLVM-major-version shims for the bridge (LLVM 21-23).
 // ============================================================================
 // Every construct whose spelling differs between the supported majors lives
 // here behind LLVM_VERSION_MAJOR, so the passes stay version-agnostic and
@@ -31,6 +31,7 @@ inline hlfir::DeclareOp createDeclare(mlir::OpBuilder& b, mlir::Location loc, ml
                                       mlir::Type resultType1, mlir::Value memref, mlir::Value shape,
                                       mlir::ValueRange typeparams, mlir::StringAttr uniqName,
                                       fir::FortranVariableFlagsAttr fortranAttrs = {}) {
+#if LLVM_VERSION_MAJOR >= 22
   return b.create<hlfir::DeclareOp>(loc, resultType0, resultType1, memref, shape, typeparams,
                                     /*dummy_scope=*/mlir::Value{},
                                     /*storage=*/mlir::Value{},
@@ -38,11 +39,21 @@ inline hlfir::DeclareOp createDeclare(mlir::OpBuilder& b, mlir::Location loc, ml
                                     /*data_attr=*/cuf::DataAttributeAttr{},
                                     /*skip_rebox=*/mlir::UnitAttr{},
                                     /*dummy_arg_no=*/mlir::IntegerAttr{});
+#else
+  // LLVM 21: no storage / storage_offset / skip_rebox / dummy_arg_no operands.
+  return b.create<hlfir::DeclareOp>(loc, resultType0, resultType1, memref, shape, typeparams,
+                                    /*dummy_scope=*/mlir::Value{}, uniqName, fortranAttrs,
+                                    /*data_attr=*/cuf::DataAttributeAttr{});
+#endif
 }
 
 /// One entry per ``hlfir.declare`` operand segment; a short array silently reads past its end.
 inline mlir::NamedAttribute declareSegments(mlir::OpBuilder& b, bool hasShape) {
+#if LLVM_VERSION_MAJOR >= 22
   llvm::SmallVector<std::int32_t, 5> sizes{1, hasShape ? 1 : 0, 0, 0, 0};
+#else
+  llvm::SmallVector<std::int32_t, 4> sizes{1, hasShape ? 1 : 0, 0, 0};
+#endif
   return b.getNamedAttr("operandSegmentSizes", b.getDenseI32ArrayAttr(sizes));
 }
 

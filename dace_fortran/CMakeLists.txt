@@ -20,7 +20,7 @@ cmake_minimum_required(VERSION 3.18)
 # -DLLVM_VERSION pins a major; empty means "probe LLVM_SUPPORTED_VERSIONS and take
 # the first one installed".  Keep this list in sync with llvm_toolchain.py's
 # SUPPORTED_LLVM_VERSIONS and with llvm_compat.h's LLVM_VERSION_MAJOR arms.
-set(LLVM_SUPPORTED_VERSIONS "22;23" CACHE STRING "LLVM major versions the bridge supports, in preference order")
+set(LLVM_SUPPORTED_VERSIONS "21;22;23" CACHE STRING "LLVM major versions the bridge supports, in preference order")
 set(LLVM_VERSION "" CACHE STRING "LLVM major version to use (empty: auto-detect)")
 
 # Debian/Ubuntu ship flang-new-<major>/flang-<major>; spack and upstream installs
@@ -265,10 +265,11 @@ elseif(MLIR_LINK_LIBS)
 else()
     set(LLVM_LINK_LIBS "LLVM-${LLVM_VERSION_MAJOR}")
 endif()
-# Never mix a shared MLIR with static LLVM archives.  Linking the archives beside a shared MLIR puts
-# every LLVM global in the process twice and both copies are destroyed at exit -- which aborts as
-# "double free or corruption" long after the build itself looked fine.  A prefix that ships libMLIR.so
-# ships an LLVM dylib too, so failing to resolve one is a broken probe, not a supported layout.
+# Never mix a shared MLIR with static LLVM archives.  libMLIR.so carries its own LLVM through
+# DT_NEEDED, so linking the archives beside it puts every LLVM global in the process twice and
+# both copies are destroyed at exit -- which aborts as "double free or corruption" long after
+# the build itself looked fine.  A prefix that ships libMLIR.so ships an LLVM dylib too, so
+# failing to resolve one is a broken probe, not a supported layout.
 if(MLIR_MONO_LIB AND NOT LLVM_MONO_LIB)
     message(FATAL_ERROR
             "Found a monolithic MLIR (${MLIR_MONO_LIB}) but no monolithic LLVM in "
@@ -276,19 +277,6 @@ if(MLIR_MONO_LIB AND NOT LLVM_MONO_LIB)
             "LLVM's globals and aborts at exit.  Point LLVM_DIR at a prefix that ships an LLVM "
             "dylib (libLLVM.so, libLLVM.so.<ver>, or libLLVM-${LLVM_VERSION_MAJOR}.so).")
 endif()
-# A monolithic libMLIR.so comes in two shapes, and only its DT_NEEDED entry tells them apart:
-#   * linked against the LLVM dylib (upstream/`LLVM_LINK_LLVM_DYLIB=ON`): libMLIR.so NEEDs
-#     libLLVM.so and defines no llvm:: symbol of its own; and
-#   * built with `LLVM_LINK_LLVM_DYLIB=OFF`: libMLIR.so folds a *private* copy of LLVM into
-#     itself and NEEDs nothing, so it already defines every llvm:: symbol.
-# In the second shape libLLVM.so resolves nothing that libMLIR.so has not already defined, yet
-# linking it still adds a DT_NEEDED entry -- and since the dynamic linker binds each DSO's own
-# defined globals first, LLVM's globals (e.g. the `std::vector<llvm::TensorSpec>` a static-local
-# registers) end up constructed once per copy while both copies' exit destructors run over them.
-# The second free of the same block aborts as "double free or corruption" out of
-# `__run_exit_handlers`, *after* the last Python statement and its output.  Hence --as-needed
-# below: it keeps libLLVM.so when libMLIR.so really does leave llvm:: symbols undefined (shape 1)
-# and drops it when they are already satisfied (shape 2), so neither layout double-owns LLVM.
 
 list(LENGTH MLIR_LINK_LIBS _n_mlir_link)
 list(LENGTH LLVM_LINK_LIBS _n_llvm_link)
@@ -328,8 +316,11 @@ set(FLANG_DIALECT_LIBS
 )
 
 # The ``mif`` (multi-image FIR / coarray) dialect: FIRTransforms.a references
-# its op TypeIDs, so the module fails to dlopen without it.
-list(APPEND FLANG_DIALECT_LIBS MIFDialect)
+# its op TypeIDs, so the module fails to dlopen without it.  The dialect only
+# exists from LLVM 22 on; LLVM 21's FIRTransforms.a has no mif references.
+if(LLVM_VERSION GREATER_EQUAL 22)
+    list(APPEND FLANG_DIALECT_LIBS MIFDialect)
+endif()
 
 foreach(_lib ${FLANG_DIALECT_LIBS})
     find_mlir_lib(${_lib})
@@ -430,21 +421,16 @@ target_compile_options(hlfir_bridge_passes PRIVATE ${BRIDGE_MLIR_RTTI_FLAGS})
 
 # --- Python extension ---------------------------------------------------------
 nanobind_add_module(hlfir_bridge NB_STATIC bridge/bridge.cpp)
-# --as-needed around the monolithic pair: it is what keeps a second LLVM copy out of the process
-# when libMLIR.so already carries every llvm:: symbol (see the DT_NEEDED discussion above).  The
-# group keeps libMLIR.so/libLLVM.so mutually resolvable for the shape where both are needed.
 target_link_libraries(hlfir_bridge PRIVATE
     hlfir_bridge_core
     hlfir_bridge_passes
     -Wl,--whole-archive
     ${FLANG_DIALECT_LIBS}
     -Wl,--no-whole-archive
-    -Wl,--as-needed
     -Wl,--start-group
     ${MLIR_LINK_LIBS}
     ${LLVM_LINK_LIBS}
     -Wl,--end-group
-    -Wl,--no-as-needed
 )
 set_target_properties(hlfir_bridge PROPERTIES
     INSTALL_RPATH "${LLVM_LIBRARY_DIR}"
